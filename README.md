@@ -1,34 +1,82 @@
-# gig-outreach-agent
+# India Gig-Industry Founder Outreach Agent
 
-This is an [eve](https://eve.dev) agent bootstrapped with [`eve init`](https://eve.dev/docs/reference/cli#eve-init).
+An [`eve`](https://eve.dev/docs) durable AI agent that discovers founders and COOs at Indian gig-economy, quick-commerce, delivery, staffing, and fleet companies via **Apollo**, waterfall-enriches verified work emails via **FullEnrich**, researches each company for real hiring/expansion signals, and creates personalized **Gmail drafts** pitching your Meituan-style frontline-to-manager training pipeline.
 
-## Getting started
+> **Drafts only by default:** the agent creates Gmail drafts (`users.drafts.create`) so you review every email before clicking Send.
 
-First, run the development server:
+## Architecture
 
-```bash
-eve dev
+- `agent/instructions.md` — System prompt with India gig ICP, Meituan career-ladder positioning, and strict email rules.
+- `agent/tools/`
+  - `search_apollo_founders.ts` — Apollo `mixed_people/api_search` (zero enrichment credits used), India + 11–500 employees, 3 gig sub-niches (`delivery_qcomm`, `services_staffing`, `fleet_warehouse`).
+  - `submit_fullenrich_batch.ts` — FullEnrich v2 async bulk email waterfall lookup.
+  - `check_fullenrich_batch.ts` — Manual polling fallback when no public webhook URL is configured locally.
+  - `list_pipeline_leads.ts` — Postgres pipeline counts, daily limit tracker, and active enrichment batches.
+  - `research_company.ts` — SSRF-safe public site fetcher scanning `/`, `/about`, `/careers`, `/blog`, `/news` for India gig-ops signals (`hub manager`, `dark store`, `shift lead`, expansion cities, etc.).
+  - `save_and_create_gmail_draft.ts` — Validates email copy against strict rules (word count, banned phrases, no links, no `"middle man"`), checks suppression + daily cap + idempotency, saves to Postgres, and creates a plain-text Gmail draft.
+  - `suppress_lead.ts` — Permanent opt-out / bounce / domain exclusion list.
+- `agent/channels/fullenrich.ts` — Webhook handler at `POST /eve/v1/fullenrich/webhook` with HMAC-SHA1 (`X-Signature-SHA1`) verification over the raw request body.
+- `agent/schedules/daily-outreach.ts` — Runs weekdays at **09:30 AM IST** (`Asia/Kolkata`).
+- `sql/001_init.sql` & `scripts/migrate.mjs` — PostgreSQL schema & migration runner.
+
+## Quickstart
+
+### 1. Configure `.env`
+
+```powershell
+Copy-Item .env.example .env
 ```
 
-The development TUI opens an interactive session where you can send messages to your agent.
+Fill in:
+- **Local AI (Ollama — no API key or credit card):**
+  - Install from https://ollama.com/download
+  - Pull a tool-calling model: `ollama pull qwen3:8b` (or `qwen3:4b` on 8 GB RAM)
+  - Optional `.env` overrides: `OLLAMA_MODEL=qwen3:8b`, `OLLAMA_BASE_URL=http://localhost:11434/v1`, `OLLAMA_CONTEXT_LENGTH=64000`
+- `DATABASE_URL` (local Postgres, Neon, or Supabase; set `DATABASE_SSL=true` if required)
+- `APOLLO_API_KEY` (needs `mixed_people_api_search` permission)
+- `FULLENRICH_API_KEY` (Bearer token; also verifies webhook HMAC-SHA1 signatures)
+- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, `GMAIL_SENDER_EMAIL`
+  - Enable **Gmail API** in Google Cloud Console.
+  - Use a **secondary Google Workspace domain** (e.g., `tryyourbrand.com`) configured with SPF, DKIM, and DMARC and warmed up for 2–3 weeks.
+  - Request scope `https://www.googleapis.com/auth/gmail.compose` when generating your OAuth refresh token.
+- `PUBLIC_WEBHOOK_BASE_URL` (deployed URL or tunnel URL like ngrok/Cloudflare Tunnel; leave empty locally to use `check_fullenrich_batch` polling).
+- `SENDER_NAME`, `COMPANY_NAME`, `PROOF_POINT`, `DAILY_LEAD_LIMIT` (recommended starting value: `15`).
 
-Start by editing `agent/instructions.md` to define the agent's identity, purpose, tone, and response guidelines. Configure its model and runtime behavior in `agent/agent.ts`.
+### 2. Run the PostgreSQL migration
 
-Add capabilities under `agent/`, including tools, connections, channels, skills, subagents, and schedules. eve reloads your changes as you work.
-
-## Learn more
-
-To learn more about eve, explore these resources:
-
-- [eve documentation](https://eve.dev/docs) — learn about eve's features and authoring APIs.
-- [eve on GitHub](https://github.com/vercel/eve) — view the source and contribute.
-
-## Deploy on Vercel
-
-Deploy your agent to [Vercel](https://vercel.com) from the project root:
-
-```bash
-eve deploy
+```powershell
+npm run db:migrate
 ```
 
-`eve deploy` links a Vercel project if needed and deploys the agent to production. See the [eve deployment documentation](https://eve.dev/docs/guides/deployment/vercel) for authentication, environment variables, and deployment options.
+### 3. Run the agent locally
+
+Interactive REPL:
+
+```powershell
+npm exec -- eve dev
+```
+
+Try asking the agent:
+- `"Check my pipeline counts."`
+- `"Find 10 quick-commerce/delivery founders in India and submit them to FullEnrich."`
+- `"Draft custom emails for all enriched leads."`
+- `"Suppress example.com because they opted out."`
+
+Trigger the scheduled job manually during dev (`eve dev` exposes the local dev route):
+
+```powershell
+curl -X POST http://localhost:2000/eve/v1/dev/schedules/daily-outreach
+```
+
+### 4. Typecheck & build
+
+```powershell
+npm run typecheck
+npm run build
+```
+
+## Notes on Deliverability & Compliance
+
+- Keep `DAILY_LEAD_LIMIT` at `10–15` in week 1, `20–30` in weeks 2–3, and monitor bounce rates (`< 2%`).
+- Immediately suppress any opt-out or bounce via `suppress_lead`.
+- Review drafts in Gmail → Drafts before sending, and feed recurring edits back into `agent/instructions.md`.
